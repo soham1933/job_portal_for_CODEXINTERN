@@ -1,103 +1,195 @@
-import Image from "next/image";
+"use client"
+
+import { useState, useEffect } from "react"
+import { useRouter } from "next/navigation"
+import Header from "@/components/header"
+import JobListings from "@/components/job-listings"
+import SearchBar from "@/components/search-bar"
+import SalaryFilter from "@/components/salary-filter"
+import ApplicationModal from "@/components/application-modal"
+import ApplicationsList from "@/components/applications-list"
+import { createClient } from "@/lib/client"
+import type { Job, Application } from "@/types"
+import type { User } from "@supabase/supabase-js" // ✅ Added import
 
 export default function Home() {
-  return (
-    <div className="grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20 font-[family-name:var(--font-geist-sans)]">
-      <main className="flex flex-col gap-[32px] row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="list-inside list-decimal text-sm/6 text-center sm:text-left font-[family-name:var(--font-geist-mono)]">
-          <li className="mb-2 tracking-[-.01em]">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] px-1 py-0.5 rounded font-[family-name:var(--font-geist-mono)] font-semibold">
-              app/page.tsx
-            </code>
-            .
-          </li>
-          <li className="tracking-[-.01em]">
-            Save and see your changes instantly.
-          </li>
-        </ol>
+  const [searchQuery, setSearchQuery] = useState("")
+  const [salaryRange, setSalaryRange] = useState<[number, number]>([80000, 180000])
+  const [applications, setApplications] = useState<Application[]>([])
+  const [jobs, setJobs] = useState<Job[]>([])
+  const [selectedJob, setSelectedJob] = useState<Job | null>(null)
+  const [showApplicationModal, setShowApplicationModal] = useState(false)
+  const [showApplicationsList, setShowApplicationsList] = useState(false)
+  const [isLoading, setIsLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [user, setUser] = useState<User | null>(null) // ✅ Replaced any with Supabase User
+  const router = useRouter()
+  const supabase = createClient()
 
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:w-auto"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
-            />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 w-full sm:w-auto md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
+  useEffect(() => {
+    const checkAuth = async () => {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser()
+      setUser(user)
+    }
+    checkAuth()
+  }, [supabase])
+
+  useEffect(() => {
+    const fetchJobs = async () => {
+      try {
+        setIsLoading(true)
+        const params = new URLSearchParams()
+        params.append("minSalary", salaryRange[0].toString())
+        params.append("maxSalary", salaryRange[1].toString())
+        if (searchQuery) {
+          params.append("search", searchQuery)
+        }
+
+        const response = await fetch(`/api/jobs?${params}`)
+        if (!response.ok) throw new Error("Failed to fetch jobs")
+        const data = await response.json()
+        setJobs(data)
+        setError(null)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to fetch jobs")
+        setJobs([])
+      } finally {
+        setIsLoading(false)
+      }
+    }
+
+    const timer = setTimeout(fetchJobs, 300)
+    return () => clearTimeout(timer)
+  }, [searchQuery, salaryRange])
+
+  useEffect(() => {
+    const fetchApplications = async () => {
+      try {
+        const response = await fetch("/api/applications")
+        if (response.status === 401) {
+          setApplications([])
+          return
+        }
+        if (!response.ok) throw new Error("Failed to fetch applications")
+        const data = await response.json()
+        setApplications(data)
+      } catch (err) {
+        console.error("Failed to fetch applications:", err)
+        setApplications([])
+      }
+    }
+
+    if (user) {
+      fetchApplications()
+    }
+  }, [user])
+
+  const handleApplyJob = (job: Job) => {
+    if (!user) {
+      router.push("/auth/login")
+      return
+    }
+    setSelectedJob(job)
+    setShowApplicationModal(true)
+  }
+
+  const handleSubmitApplication = async (data: {
+    fullName: string
+    email: string
+    phone: string
+    resume: string
+  }) => {
+    if (selectedJob) {
+      try {
+        const response = await fetch("/api/applications", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jobId: selectedJob.id,
+            ...data,
+          }),
+        })
+
+        if (!response.ok) {
+          const error = await response.json()
+          throw new Error(error.error || "Failed to submit application")
+        }
+
+        const newApplication = await response.json()
+        setApplications([...applications, newApplication])
+        setShowApplicationModal(false)
+        setSelectedJob(null)
+      } catch (err) {
+        alert(err instanceof Error ? err.message : "Failed to submit application")
+      }
+    }
+  }
+
+  const handleDeleteApplication = async (applicationId: string) => {
+    try {
+      const response = await fetch(`/api/applications/${applicationId}`, {
+        method: "DELETE",
+      })
+
+      if (!response.ok) throw new Error("Failed to delete application")
+
+      setApplications(applications.filter((app) => app.id !== applicationId))
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Failed to delete application")
+    }
+  }
+
+  const hasApplied = (jobId: string) => {
+    return applications.some((app) => app.job_id === jobId)
+  }
+
+  return (
+    <main className="min-h-screen bg-gradient-to-br from-background via-background to-muted">
+      <Header
+        applicationsCount={applications.length}
+        onViewApplications={() => setShowApplicationsList(!showApplicationsList)}
+      />
+
+      <div className="container mx-auto px-4 py-6 sm:py-8">
+        <div className="grid grid-cols-1 lg:grid-cols-4 gap-4 sm:gap-6">
+          <aside className="lg:col-span-1">
+            <div className="sticky top-24 space-y-4 sm:space-y-6">
+              <SearchBar value={searchQuery} onChange={setSearchQuery} />
+              <SalaryFilter value={salaryRange} onChange={setSalaryRange} />
+            </div>
+          </aside>
+
+          <div className="lg:col-span-3">
+            {showApplicationsList ? (
+              <ApplicationsList applications={applications} onDelete={handleDeleteApplication} />
+            ) : isLoading ? (
+              <div className="text-center py-12">
+                <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+                <p className="mt-4 text-muted-foreground">Loading jobs...</p>
+              </div>
+            ) : error ? (
+              <div className="text-center py-12">
+                <p className="text-destructive">{error}</p>
+              </div>
+            ) : (
+              <JobListings jobs={jobs} onApply={handleApplyJob} hasApplied={hasApplied} />
+            )}
+          </div>
         </div>
-      </main>
-      <footer className="row-start-3 flex gap-[24px] flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
-      </footer>
-    </div>
-  );
+      </div>
+
+      {showApplicationModal && selectedJob && (
+        <ApplicationModal
+          job={selectedJob}
+          onSubmit={handleSubmitApplication}
+          onClose={() => {
+            setShowApplicationModal(false)
+            setSelectedJob(null)
+          }}
+        />
+      )}
+    </main>
+  )
 }
